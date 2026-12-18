@@ -1,11 +1,14 @@
 const MAX_TEXTS = 50;
 const MAX_CHARACTERS = 12000;
+const MAX_BODY_BYTES = 49152;
+const UPSTREAM_TIMEOUT_MS = 15000;
 
 const jsonResponse = (body, status, origin) => {
   const headers = new Headers({
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Vary': 'Origin',
+    'X-Content-Type-Options': 'nosniff',
   });
   if (origin) {
     headers.set('Access-Control-Allow-Origin', origin);
@@ -16,6 +19,40 @@ const jsonResponse = (body, status, origin) => {
   return new Response(status === 204 ? null : JSON.stringify(body), { status, headers });
 };
 
+const readBoundedText = async (request, maxBytes) => {
+  const contentLength = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    return { tooLarge: true };
+  }
+  if (!request.body) {
+    return { text: '' };
+  }
+
+  const reader = request.body.getReader();
+  const chunks = [];
+  let totalBytes = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > maxBytes) {
+      await reader.cancel();
+      return { tooLarge: true };
+    }
+    chunks.push(value);
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return { text: new TextDecoder().decode(combined) };
+};
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get('Origin');
@@ -23,7 +60,9 @@ export default {
       .split(',')
       .map((value) => value.trim())
       .filter(Boolean);
-    const isCodespacesOrigin = /^https:\/\/[a-z0-9-]+-[a-z0-9-]+-\d+\.app\.github\.dev$/i.test(origin || '');
+    const allowCodespaces = env.ALLOW_CODESPACES === 'true';
+    const isCodespacesOrigin = allowCodespaces &&
+      /^https:\/\/[a-z0-9-]+-[a-z0-9-]+-\d+\.app\.github\.dev$/i.test(origin || '');
 
     if (!origin || (!allowedOrigins.includes(origin) && !isCodespacesOrigin)) {
       return jsonResponse({ error: 'Origin not allowed.' }, 403);
@@ -38,13 +77,25 @@ export default {
     if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('application/json')) {
       return jsonResponse({ error: 'Content-Type must be application/json.' }, 415, origin);
     }
+    if (typeof env.TRANSLATE_RATE_LIMITER?.limit === 'function') {
+      const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+      const { success } = await env.TRANSLATE_RATE_LIMITER.limit({ key: clientIp });
+      if (!success) {
+        return jsonResponse({ error: 'Too many translation requests. Try again later.' }, 429, origin);
+      }
+    }
     if (!env.DEEPL_API_KEY) {
       return jsonResponse({ error: 'DeepL API key is not configured.' }, 500, origin);
     }
 
+    const bounded = await readBoundedText(request, MAX_BODY_BYTES);
+    if (bounded.tooLarge) {
+      return jsonResponse({ error: `Request body exceeds the ${MAX_BODY_BYTES}-byte limit.` }, 413, origin);
+    }
+
     let body;
     try {
-      body = await request.json();
+      body = JSON.parse(bounded.text);
     } catch {
       return jsonResponse({ error: 'Request body must be valid JSON.' }, 400, origin);
     }
@@ -73,17 +124,25 @@ export default {
           text: body.texts,
           target_lang: 'EN-US',
         }),
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
-    } catch {
-      return jsonResponse({ error: 'Could not reach the DeepL translation service.' }, 502, origin);
+    } catch (error) {
+      const isTimeout = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+      return jsonResponse(
+        { error: isTimeout ? 'The translation service timed out.' : 'Could not reach the DeepL translation service.' },
+        isTimeout ? 504 : 502,
+        origin,
+      );
     }
 
     if (!deeplResponse.ok) {
-      return jsonResponse(
-        { error: `DeepL returned an error (HTTP ${deeplResponse.status}).` },
-        deeplResponse.status === 429 ? 429 : 502,
-        origin,
-      );
+      if (deeplResponse.status === 429) {
+        return jsonResponse({ error: 'Translation rate limit exceeded. Try again later.' }, 429, origin);
+      }
+      if (deeplResponse.status === 456) {
+        return jsonResponse({ error: 'Translation service quota exceeded.' }, 503, origin);
+      }
+      return jsonResponse({ error: 'Translation service returned an error.' }, 502, origin);
     }
 
     let result;

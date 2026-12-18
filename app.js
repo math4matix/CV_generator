@@ -71,8 +71,28 @@ const displayDate = (from, to, isEnglish = false) => {
 
 const splitItems = (text) => text.split(/[\n,]+/).map((item) => item.trim()).filter(Boolean);
 
+const MAX_IMPORT_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+const MAX_CERTIFICATE_BYTES = 10 * 1024 * 1024;
+const MAX_SECTION_ENTRIES = 50;
+const TRANSLATION_TIMEOUT_MS = 15000;
+const ALLOWED_PHOTO_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/bmp',
+]);
+const ALLOWED_CERTIFICATE_TYPES = new Set([
+  ...ALLOWED_PHOTO_TYPES,
+  'application/pdf',
+]);
+const DATA_URL_PATTERN = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
+const SAFE_EMAIL_PATTERN = /^[^\s@?&#/\\<>]+@[^\s@?&#/\\<>]+\.[^\s@?&#/\\<>]+$/;
+
 const safeUrl = (value) => {
-  if (!value) return null;
+  if (typeof value !== 'string' || !value) return null;
   try {
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
@@ -80,6 +100,15 @@ const safeUrl = (value) => {
     return null;
   }
 };
+
+const safeMailto = (value) => {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return SAFE_EMAIL_PATTERN.test(trimmed) ? `mailto:${trimmed}` : null;
+};
+
+const sanitizeFileName = (name) =>
+  name.replace(/[\u0000-\u001f\u007f/\\]+/g, '_').trim().slice(0, 255) || 'plik';
 
 const fileToDataUrl = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader();
@@ -97,10 +126,45 @@ const serializeFile = async (file) => {
   };
 };
 
-const restoreFile = async (savedFile) => {
-  if (!savedFile?.dataUrl || !savedFile.name) return null;
-  const blob = await (await fetch(savedFile.dataUrl)).blob();
-  return new File([blob], savedFile.name, { type: savedFile.type || blob.type });
+const restoreFile = async (savedFile, { allowedTypes, maxBytes }) => {
+  if (!savedFile) return null;
+  if (typeof savedFile !== 'object' || typeof savedFile.dataUrl !== 'string' || typeof savedFile.name !== 'string') {
+    throw new Error('Plik CV zawiera nieprawidłowe dane załącznika.');
+  }
+
+  const match = DATA_URL_PATTERN.exec(savedFile.dataUrl.trim());
+  if (!match) {
+    throw new Error('Plik CV zawiera niedozwolony format załącznika.');
+  }
+
+  const mimeType = match[1].toLowerCase();
+  if (!allowedTypes.has(mimeType)) {
+    throw new Error(`Plik CV zawiera nieobsługiwany typ załącznika (${mimeType}).`);
+  }
+
+  const base64 = match[2].replace(/\s+/g, '');
+  const estimatedBytes = Math.floor((base64.length * 3) / 4);
+  if (estimatedBytes > maxBytes) {
+    throw new Error('Załącznik w pliku CV przekracza dozwolony rozmiar.');
+  }
+
+  let binary;
+  try {
+    binary = atob(base64);
+  } catch {
+    throw new Error('Załącznik w pliku CV ma uszkodzone kodowanie base64.');
+  }
+
+  if (binary.length > maxBytes) {
+    throw new Error('Załącznik w pliku CV przekracza dozwolony rozmiar.');
+  }
+
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+
+  return new File([bytes], sanitizeFileName(savedFile.name), { type: mimeType });
 };
 
 const assignFile = (input, file) => {
@@ -130,15 +194,15 @@ const serializeCv = async () => {
 
 const populateForm = async (savedCv) => {
   if (savedCv?.format !== 'cv-generator' || savedCv.version !== 1 ||
-    !savedCv.data || typeof savedCv.data !== 'object') {
+    !savedCv.data || typeof savedCv.data !== 'object' || Array.isArray(savedCv.data)) {
     throw new Error('Plik nie jest zapisanym CV z tego generatora.');
   }
 
   const data = savedCv.data;
   translatedData = null;
   formRevision += 1;
-  originalButton.hidden = true;
-  translateButton.textContent = 'Tłumacz CV na angielski';
+  if (originalButton) originalButton.hidden = true;
+  if (translateButton) translateButton.textContent = 'Tłumacz CV na angielski';
   const dynamicFields = new Set([
     'school', 'fieldOfStudy', 'schoolAddress', 'educationFrom', 'educationTo',
     'jobTitle', 'company', 'experienceFrom', 'experienceTo', 'result',
@@ -147,7 +211,8 @@ const populateForm = async (savedCv) => {
   form.querySelectorAll('[name]').forEach((control) => {
     if (control.type !== 'file' && !dynamicFields.has(control.name) &&
       Object.hasOwn(data, control.name)) {
-      control.value = data[control.name] ?? '';
+      const value = data[control.name];
+      control.value = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
     }
   });
 
@@ -158,18 +223,31 @@ const populateForm = async (savedCv) => {
     { id: 'certificates', template: 'certificates-template', key: 'certificates' },
   ];
   for (const section of sections) {
+    const rawEntries = Array.isArray(data[section.key]) ? data[section.key] : [];
+    if (rawEntries.length > MAX_SECTION_ENTRIES) {
+      throw new Error(`Sekcja „${section.key}” przekracza limit ${MAX_SECTION_ENTRIES} wpisów.`);
+    }
     const list = form.querySelector(`#${section.id} .entry-list`);
     const template = document.getElementById(section.template);
     list.replaceChildren();
-    for (const [index, values] of (Array.isArray(data[section.key]) ? data[section.key] : []).entries()) {
+    let visibleIndex = 0;
+    for (const values of rawEntries) {
+      if (!values || typeof values !== 'object' || Array.isArray(values)) continue;
+      visibleIndex += 1;
       const entry = template.content.firstElementChild.cloneNode(true);
-      entry.querySelector('.entry-title').textContent = `${list.dataset.name} ${index + 1}`;
+      entry.querySelector('.entry-title').textContent = `${list.dataset.name} ${visibleIndex}`;
       for (const control of entry.querySelectorAll('[name]')) {
-        const value = values[control.name];
+        const value = Object.hasOwn(values, control.name) ? values[control.name] : undefined;
         if (control.type === 'file') {
-          assignFile(control, await restoreFile(value));
-        } else if (value !== undefined) {
-          control.value = value;
+          assignFile(
+            control,
+            await restoreFile(value, {
+              allowedTypes: ALLOWED_CERTIFICATE_TYPES,
+              maxBytes: MAX_CERTIFICATE_BYTES,
+            }),
+          );
+        } else if (typeof value === 'string' || typeof value === 'number') {
+          control.value = String(value);
         }
       }
       list.append(entry);
@@ -177,7 +255,10 @@ const populateForm = async (savedCv) => {
   }
 
   const photoInput = form.querySelector('[name="photo"]');
-  const photo = await restoreFile(data.photo);
+  const photo = await restoreFile(data.photo, {
+    allowedTypes: ALLOWED_PHOTO_TYPES,
+    maxBytes: MAX_PHOTO_BYTES,
+  });
   if (photoUrl?.startsWith('blob:')) URL.revokeObjectURL(photoUrl);
   assignFile(photoInput, photo);
   photoUrl = photo ? URL.createObjectURL(photo) : null;
@@ -261,11 +342,24 @@ const requestTranslations = async (texts) => {
 
   const translations = [];
   for (let index = 0; index < texts.length; index += 50) {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ texts: texts.slice(index, index + 50) }),
-    });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), TRANSLATION_TIMEOUT_MS);
+    let response;
+    try {
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ texts: texts.slice(index, index + 50) }),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        throw new Error('Przekroczono czas oczekiwania na usługę tłumaczenia.');
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeoutId);
+    }
     const result = await response.json().catch(() => null);
     if (!response.ok) {
       throw new Error(result?.error || `Usługa tłumaczenia zwróciła błąd (${response.status}).`);
@@ -330,20 +424,26 @@ const renderContacts = (document, list, data) => {
   const contacts = [
     { value: data.address, icon: '●' },
     { value: data.phone, href: data.phone ? `tel:${data.phone.replace(/[^\d+]/g, '')}` : null, icon: '☎' },
-    { value: data.email, href: data.email ? `mailto:${data.email}` : null, icon: '✉' },
-    { value: data.linkedin, href: safeUrl(data.linkedin), icon: 'in' },
-    { value: data.github, href: safeUrl(data.github), icon: 'GH' },
-    { value: data.portfolio, href: safeUrl(data.portfolio), icon: '↗' },
+    { value: data.email, href: safeMailto(data.email), icon: '✉' },
+    { value: data.linkedin, href: safeUrl(data.linkedin), icon: 'in', external: true },
+    { value: data.github, href: safeUrl(data.github), icon: 'GH', external: true },
+    { value: data.portfolio, href: safeUrl(data.portfolio), icon: '↗', external: true },
   ].filter((contact) => contact.value);
 
   list.replaceChildren();
-  contacts.forEach(({ value, href, icon }) => {
+  contacts.forEach(({ value, href, icon, external }) => {
     const item = createElement(document, 'li');
     const iconElement = createElement(document, 'span', 'contact-icon', icon);
     iconElement.setAttribute('aria-hidden', 'true');
     item.append(iconElement);
     const content = href ? createElement(document, 'a', '', value) : createElement(document, 'span', '', value);
-    if (href) content.href = href;
+    if (href) {
+      content.href = href;
+      if (external) {
+        content.target = '_blank';
+        content.rel = 'noopener noreferrer';
+      }
+    }
     item.append(content);
     list.append(item);
   });
@@ -538,6 +638,8 @@ const renderPreview = () => {
         if (url) {
           const link = createElement(document, 'a', '', certificate.certificateUrl.trim());
           link.href = url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
           const linkParagraph = createElement(document, 'p');
           linkParagraph.append(link);
           article.append(linkParagraph);
@@ -628,27 +730,94 @@ preview.addEventListener('load', () => {
     : 'Podgląd CV jest aktualny.';
 });
 
+const invalidateTranslation = () => {
+  formRevision += 1;
+  if (!translatedData) return;
+  translatedData = null;
+  if (originalButton) originalButton.hidden = true;
+  if (translateButton) translateButton.textContent = 'Tłumacz CV na angielski';
+  status.textContent = 'Formularz został zmieniony. Wyświetlany jest oryginał CV.';
+};
+
+const updateTitles = (list) => {
+  const entries = list.querySelectorAll('.entry');
+  entries.forEach((entry, index) => {
+    entry.querySelector('.entry-title').textContent = `${list.dataset.name} ${index + 1}`;
+  });
+};
+
 if (form) {
   form.addEventListener('submit', (event) => event.preventDefault());
   form.addEventListener('input', () => {
-      invalidateTranslation();
-      renderPreview();
+    invalidateTranslation();
+    renderPreview();
   });
   form.addEventListener('change', (event) => {
-      invalidateTranslation();
-      if (event.target.name === 'photo') {
-        const photo = event.target.files[0];
-        if (photoUrl) URL.revokeObjectURL(photoUrl);
+    invalidateTranslation();
+    if (event.target.name === 'photo') {
+      const photo = event.target.files[0];
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
       photoUrl = null;
       if (photo) {
+        if (!ALLOWED_PHOTO_TYPES.has(photo.type)) {
+          event.target.value = '';
+          status.textContent = 'Wybierz zdjęcie w formacie JPEG, PNG, WebP, GIF, AVIF lub BMP.';
+          renderPreview();
+          return;
+        }
+        if (photo.size > MAX_PHOTO_BYTES) {
+          event.target.value = '';
+          status.textContent = 'Zdjęcie przekracza maksymalny rozmiar 5 MB.';
+          renderPreview();
+          return;
+        }
         photoUrl = URL.createObjectURL(photo);
+      }
+    } else if (event.target.name === 'certificateFile') {
+      const certFile = event.target.files[0];
+      if (certFile) {
+        if (!ALLOWED_CERTIFICATE_TYPES.has(certFile.type)) {
+          event.target.value = '';
+          status.textContent = 'Wybierz dokument certyfikatu w formacie PDF lub obrazu (JPEG, PNG, WebP, GIF).';
+          renderPreview();
+          return;
+        }
+        if (certFile.size > MAX_CERTIFICATE_BYTES) {
+          event.target.value = '';
+          status.textContent = 'Plik certyfikatu przekracza maksymalny rozmiar 10 MB.';
+          renderPreview();
+          return;
+        }
       }
     }
     renderPreview();
   });
 
+  form.querySelectorAll('[data-add]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const section = button.closest('section');
+      const list = section.querySelector('.entry-list');
+      if (list.querySelectorAll('.entry').length >= MAX_SECTION_ENTRIES) {
+        status.textContent = `Osiągnięto maksymalny limit ${MAX_SECTION_ENTRIES} wpisów w tej sekcji.`;
+        return;
+      }
+      const template = document.getElementById(`${button.dataset.add}-template`);
+      if (!template) return;
+      const entry = template.content.firstElementChild.cloneNode(true);
+      list.appendChild(entry);
+      updateTitles(list);
+      invalidateTranslation();
+      requestAnimationFrame(renderPreview);
+    });
+
+    button.click();
+  });
+
   form.addEventListener('click', (event) => {
-    if (event.target.closest('[data-add], [data-remove]')) {
+    if (event.target.hasAttribute('data-remove')) {
+      const list = event.target.closest('section').querySelector('.entry-list');
+      event.target.closest('.entry').remove();
+      updateTitles(list);
       invalidateTranslation();
       requestAnimationFrame(renderPreview);
     }
@@ -656,15 +825,6 @@ if (form) {
 }
 
 window.addEventListener('resize', schedulePreviewFit);
-
-const invalidateTranslation = () => {
-  formRevision += 1;
-  if (!translatedData) return;
-  translatedData = null;
-  originalButton.hidden = true;
-  translateButton.textContent = 'Tłumacz CV na angielski';
-  status.textContent = 'Formularz został zmieniony. Wyświetlany jest oryginał CV.';
-};
 
 const openPrintDialog = (saveAsPdf) => {
   if (!isPreviewReady || !preview.contentWindow) return;
@@ -704,6 +864,9 @@ const saveCv = async () => {
 
 const loadExistingCv = async (file) => {
   try {
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      throw new Error('Plik CV przekracza maksymalny rozmiar 20 MB.');
+    }
     const savedCv = JSON.parse(await file.text());
     await populateForm(savedCv);
     status.textContent = 'CV wczytane. Formularz został uzupełniony danymi.';
@@ -714,8 +877,8 @@ const loadExistingCv = async (file) => {
   }
 };
 
-openButton.addEventListener('click', () => loadInput.click());
-loadInput.addEventListener('change', () => {
+openButton?.addEventListener('click', () => loadInput?.click());
+loadInput?.addEventListener('change', () => {
   const file = loadInput.files[0];
   loadInput.value = '';
   if (!file) return;
@@ -726,8 +889,8 @@ loadInput.addEventListener('change', () => {
   loadExistingCv(file);
 });
 
-printButton.addEventListener('click', () => openPrintDialog(false));
-saveButton.addEventListener('click', saveCv);
+printButton?.addEventListener('click', () => openPrintDialog(false));
+saveButton?.addEventListener('click', form ? saveCv : () => openPrintDialog(true));
 translateButton?.addEventListener('click', async () => {
   if (!translationEndpoint) {
     status.textContent = 'Najpierw skonfiguruj adres Cloudflare Worker w index.html.';
@@ -737,7 +900,7 @@ translateButton?.addEventListener('click', async () => {
   isTranslating = true;
   const revisionAtStart = formRevision;
   translateButton.disabled = true;
-  originalButton.disabled = true;
+  if (originalButton) originalButton.disabled = true;
   status.textContent = 'Tłumaczenie CV na angielski...';
   try {
     const result = await createTranslatedData();
@@ -745,7 +908,7 @@ translateButton?.addEventListener('click', async () => {
       throw new Error('Formularz został zmieniony podczas tłumaczenia. Spróbuj ponownie.');
     }
     translatedData = result;
-    originalButton.hidden = false;
+    if (originalButton) originalButton.hidden = false;
     translateButton.textContent = 'Przetłumacz ponownie';
     renderPreview();
     status.textContent = 'Podgląd CV został przetłumaczony. Oryginalne dane formularza nie zostały zmienione.';
@@ -756,7 +919,7 @@ translateButton?.addEventListener('click', async () => {
       : 'Nie udało się przetłumaczyć CV. Spróbuj ponownie.';
   } finally {
     isTranslating = false;
-    originalButton.disabled = false;
+    if (originalButton) originalButton.disabled = false;
     setActionsEnabled(isPreviewReady);
   }
 });
@@ -765,13 +928,72 @@ originalButton?.addEventListener('click', () => {
   formRevision += 1;
   translatedData = null;
   originalButton.hidden = true;
-  translateButton.textContent = 'Tłumacz CV na angielski';
+  if (translateButton) translateButton.textContent = 'Tłumacz CV na angielski';
   renderPreview();
   status.textContent = 'Wyświetlany jest oryginał CV.';
 });
+
+const setupRodoConsent = () => {
+  const consentKey = 'cv-generator-rodo-consent-v1';
+  const overlay = document.getElementById('consent-overlay');
+  const checkbox = document.getElementById('rodo-consent');
+  const continueButton = document.getElementById('consent-continue');
+  const errorMessage = document.getElementById('consent-error');
+  if (!overlay || !checkbox || !continueButton || !errorMessage) {
+    templateButtons[0]?.click();
+    return;
+  }
+
+  const appContent = document.querySelectorAll('body > header, body > main');
+
+  const allowAppUse = () => {
+    overlay.hidden = true;
+    appContent.forEach((element) => {
+      element.inert = false;
+    });
+    document.body.classList.remove('consent-required');
+    const editor = document.querySelector('main');
+    if (editor && !editor.querySelector('[data-template][aria-pressed="true"]')) {
+      editor.querySelector('[data-template]')?.click();
+    }
+    editor?.querySelector('input')?.focus();
+  };
+
+  checkbox.focus();
+
+  try {
+    if (window.localStorage.getItem(consentKey) === 'true') {
+      allowAppUse();
+    }
+  } catch (error) {
+    console.error('Nie można odczytać zapisanej zgody RODO:', error);
+    errorMessage.textContent =
+      'Nie można sprawdzić zapisanej zgody. Zaznacz zgodę, aby spróbować kontynuować.';
+  }
+
+  checkbox.addEventListener('change', () => {
+    continueButton.disabled = !checkbox.checked;
+    errorMessage.textContent = '';
+  });
+
+  continueButton.addEventListener('click', () => {
+    if (!checkbox.checked) return;
+
+    try {
+      window.localStorage.setItem(consentKey, 'true');
+    } catch (error) {
+      console.error('Nie można zapisać zgody RODO:', error);
+      errorMessage.textContent =
+        'Nie można zapisać zgody w tej przeglądarce. Włącz pamięć lokalną, aby korzystać z aplikacji.';
+      return;
+    }
+
+    allowAppUse();
+  });
+};
 
 if (form && !translationEndpoint) {
   status.textContent = 'Aby włączyć tłumaczenie, skonfiguruj adres Cloudflare Worker w index.html.';
 }
 
-templateButtons[0]?.click();
+setupRodoConsent();

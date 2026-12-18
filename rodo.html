@@ -3,6 +3,7 @@
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
 	<title>Klauzula informacyjna RODO</title>
 	<link rel="icon" type="image/png" href="favicon/favicon-96x96.png" sizes="96x96">
 	<link rel="icon" type="image/svg+xml" href="favicon/favicon.svg">
@@ -86,8 +87,8 @@
 			<h2>Jak działa Generator CV</h2>
 			<p>Dane wpisywane do formularza, zdjęcia i załączniki są domyślnie obsługiwane w przeglądarce użytkownika. Aplikacja nie zapisuje ich w swojej bazie danych. Zapis CV do pliku JSON odbywa się na urządzeniu użytkownika.</p>
 			<p>Opcjonalne tłumaczenie CV na język angielski uruchamia się dopiero po wybraniu przycisku „Tłumacz CV na angielski”. Wówczas do usługi DeepL API Free, za pośrednictwem skonfigurowanej usługi Cloudflare Worker, wysyłany jest tekst wybranych pól: umiejętności, zainteresowania, kierunki kształcenia, nazwy stanowisk, opisy doświadczenia, nazwy języków oraz certyfikatów. Imię i nazwisko, dane kontaktowe, adres, zdjęcie, nazwy szkół i pracodawców oraz załączone pliki nie są wysyłane do tłumaczenia. Przetłumaczony tekst jest wyświetlany w podglądzie; nie zastępuje danych wpisanych w formularzu.</p>
-			<p>Cloudflare Worker przekazuje treść do DeepL wyłącznie w celu uzyskania tłumaczenia. Kod aplikacji nie zapisuje treści CV w Workerze. Cloudflare i DeepL mogą przetwarzać dane techniczne żądań zgodnie ze swoimi warunkami i politykami. Przed publikacją należy sprawdzić aktualne warunki usług, umowy powierzenia przetwarzania danych i zasady transferów międzynarodowych: <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener">polityka prywatności Cloudflare</a> oraz <a href="https://www.deepl.com/en/privacy" target="_blank" rel="noopener">polityka prywatności DeepL</a>.</p>
-			<p>Strona jest hostowana w GitHub Pages. GitHub może przetwarzać dane techniczne niezbędne do dostarczania i zabezpieczenia strony, takie jak adres IP, data i czas żądania oraz informacje o przeglądarce. Informacje o przetwarzaniu danych przez GitHub znajdują się w <a href="https://docs.github.com/en/site-policy/privacy-policies/github-privacy-statement" target="_blank" rel="noopener">polityce prywatności GitHub</a>.</p>
+			<p>Cloudflare Worker przekazuje treść do DeepL wyłącznie w celu uzyskania tłumaczenia. Kod aplikacji nie zapisuje treści CV w Workerze. Cloudflare i DeepL mogą przetwarzać dane techniczne żądań zgodnie ze swoimi warunkami i politykami. Przed publikacją należy sprawdzić aktualne warunki usług, umowy powierzenia przetwarzania danych i zasady transferów międzynarodowych: <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener noreferrer">polityka prywatności Cloudflare</a> oraz <a href="https://www.deepl.com/en/privacy" target="_blank" rel="noopener noreferrer">polityka prywatności DeepL</a>.</p>
+			<p>Strona jest hostowana w GitHub Pages. GitHub może przetwarzać dane techniczne niezbędne do dostarczania i zabezpieczenia strony, takie jak adres IP, data i czas żądania oraz informacje o przeglądarce. Informacje o przetwarzaniu danych przez GitHub znajdują się w <a href="https://docs.github.com/en/site-policy/privacy-policies/github-privacy-statement" target="_blank" rel="noopener noreferrer">polityce prywatności GitHub</a>.</p>
 		</section>
 
 		<section>

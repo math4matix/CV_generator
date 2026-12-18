@@ -53,14 +53,14 @@ Nie są wysyłane: zdjęcie, dane osobowe i kontaktowe, nazwy szkół i firm, da
 
    Każdy origin powinien zawierać wyłącznie protokół i domenę, bez ścieżki.
 
-5. W [`index.html`](./index.html) ustaw w metadanych adres wdrożonego Workera:
+5. W [`index.html`](./index.html) ustaw w metadanych adres wdrożonego Workera oraz dopisz ten sam origin w dyrektywie `connect-src` nagłówka `Content-Security-Policy`:
 
    ```html
    <meta name="translation-endpoint"
          content="https://TWOJ-WORKER.TWOJE-KONTO.workers.dev">
    ```
 
-Worker sprawdza metodę żądania, format JSON, limit 50 tekstów i limit 12 000 znaków na żądanie. Odpowiada z kontrolą CORS dla zdefiniowanych originów oraz, automatycznie, dla adresów GitHub Codespaces.
+Worker sprawdza metodę żądania, format JSON, rozmiar ciała żądania (maks. 48 KB), limit 50 tekstów i limit 12 000 znaków na żądanie. Odpowiada z kontrolą CORS wyłącznie dla originów zdefiniowanych w `ALLOWED_ORIGINS` (obsługę adresów GitHub Codespaces można włączyć opcjonalnie w środowisku testowym przez `ALLOW_CODESPACES=true`). Dla ochrony przed nadużyciem limitu DeepL zalecane jest podpięcie Cloudflare Rate Limiting (binding `TRANSLATE_RATE_LIMITER` lub reguła WAF Rate Limiting w panelu Cloudflare).
 
 Klucz DeepL nie powinien być umieszczany w `index.html`, `app.js`, repozytorium ani w plikach publikowanych przez GitHub Pages.
 
