@@ -11,7 +11,9 @@
     <meta name="apple-mobile-web-app-title" content="CVGen">
     <link rel="manifest" href="favicon/site.webmanifest">
     <meta name="theme-color" content="#ffffff">
+    <!-- Jeśli zmieniasz translation-endpoint, zaktualizuj również origin w dyrektywie connect-src poniższego CSP. -->
     <meta name="translation-endpoint" content="https://tight-flower-1930.kashliak-vlad.workers.dev">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' https://tight-flower-1930.kashliak-vlad.workers.dev; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
     <style>
         * {
             box-sizing: border-box;
@@ -530,7 +532,7 @@
         <div class="consent-dialog">
             <h2 id="consent-title">Zgoda na przetwarzanie danych</h2>
             <p id="consent-description">
-                <a href="rodo.html" target="_blank" rel="noopener">
+                <a href="rodo.html" target="_blank" rel="noopener noreferrer">
                     Kontynuując, zgadzasz się z polityką przetwarzania danych osobowych.
                 </a>
             </p>
@@ -598,96 +600,5 @@
     </template>
 
     <script src="app.js"></script>
-    <script>
-        document.querySelectorAll("[data-add]").forEach(function (button) {
-            button.addEventListener("click", function () {
-                const section = button.closest("section");
-                const list = section.querySelector(".entry-list");
-                const template = document.querySelector("#" + button.dataset.add + "-template");
-                const entry = template.content.firstElementChild.cloneNode(true);
-
-                list.appendChild(entry);
-                updateTitles(list);
-            });
-
-            button.click();
-        });
-
-        document.addEventListener("click", function (event) {
-            if (event.target.hasAttribute("data-remove")) {
-                const list = event.target.closest("section").querySelector(".entry-list");
-                event.target.closest(".entry").remove();
-                updateTitles(list);
-            }
-        });
-
-        function updateTitles(list) {
-            const entries = list.querySelectorAll(".entry");
-
-            entries.forEach(function (entry, index) {
-                entry.querySelector(".entry-title").textContent =
-                    list.dataset.name + " " + (index + 1);
-            });
-        }
-
-        (function setupRodoConsent() {
-            const consentKey = "cv-generator-rodo-consent-v1";
-            const appContent = document.querySelectorAll("body > header, body > main");
-            const overlay = document.querySelector("#consent-overlay");
-            const checkbox = document.querySelector("#rodo-consent");
-            const continueButton = document.querySelector("#consent-continue");
-            const errorMessage = document.querySelector("#consent-error");
-
-            function allowAppUse() {
-                overlay.hidden = true;
-                appContent.forEach(function (element) {
-                    element.inert = false;
-                });
-                document.body.classList.remove("consent-required");
-                const editor = document.querySelector("main");
-                if (!editor.querySelector('[data-template][aria-pressed="true"]')) {
-                    editor.querySelector("[data-template]")?.click();
-                }
-                editor.querySelector("input")?.focus();
-            }
-
-            checkbox.focus();
-
-            try {
-                if (window.localStorage.getItem(consentKey) === "true") {
-                    allowAppUse();
-                }
-            } catch (error) {
-                console.error("Nie można odczytać zapisanej zgody RODO:", error);
-                errorMessage.textContent =
-                    "Nie można sprawdzić zapisanej zgody. Zaznacz zgodę, aby spróbować kontynuować.";
-            }
-
-            checkbox.addEventListener("change", function () {
-                continueButton.disabled = !checkbox.checked;
-                errorMessage.textContent = "";
-            });
-
-            continueButton.addEventListener("click", function () {
-                if (!checkbox.checked) return;
-
-                try {
-                    window.localStorage.setItem(consentKey, "true");
-                } catch (error) {
-                    console.error("Nie można zapisać zgody RODO:", error);
-                    errorMessage.textContent =
-                        "Nie można zapisać zgody w tej przeglądarce. Włącz pamięć lokalną, aby korzystać z aplikacji.";
-                    return;
-                }
-
-                allowAppUse();
-            });
-        })();
-
-        document.querySelector("#cv-form").addEventListener("submit", function (event) {
-            event.preventDefault();
-            window.location.href = "thankYou.html";
-        });
-    </script>
 </body>
 </html>
